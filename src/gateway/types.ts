@@ -29,6 +29,8 @@ export interface Vehicle {
   fuelType?: string;
   tags?: string[];
   extraFields?: ExtraField[];
+  /** What LubeLogger shows as the vehicle's identifier: "LicensePlate" or an extra field name. */
+  identifier?: string;
 }
 
 export interface VehicleInfo {

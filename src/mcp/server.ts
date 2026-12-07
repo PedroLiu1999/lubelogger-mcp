@@ -466,7 +466,7 @@ export function createMcpServer(
           .describe('Record ID (required for update and delete).'),
         date: isoDateSchema
           .optional()
-          .describe('Date of record in YYYY-MM-DD format (defaults to today).'),
+          .describe('Date of record in YYYY-MM-DD format (defaults to today on create).'),
         odometer: z
           .number()
           .optional()
@@ -491,7 +491,7 @@ export function createMcpServer(
         fuelConsumed: z
           .number()
           .optional()
-          .describe('Fuel volume consumed in gallons or liters (gas records only).'),
+          .describe('Fuel volume consumed in gallons or liters (gas records only). Required when updating a record of an electric vehicle.'),
         isFillToFull: z
           .boolean()
           .optional()

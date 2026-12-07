@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Partial Updates Erasing Data**: `action: 'update'` on `manage_records` and `manage_plans` now changes only the fields provided. LubeLogger's update endpoints replace the whole record, so omitted fields were overwritten with creation defaults (today's date, `0`, empty text) and attachments were removed, while the tool reported success. `manage_vehicles` updates likewise no longer reset the engine hours, optional odometer and identifier settings.
+- **Rejected Partial Updates**: `manage_supplies` updates, which always failed because no date was sent, and `manage_reminders` updates that omit the due date or odometer now work.
+
+### Changed
+- Updating a fuel record of an electric vehicle requires `fuelConsumed`, because LubeLogger's API returns a computed value instead of the stored one. Switching a reminder to a metric it did not use requires the matching `dueDate` or `dueOdometer`.
+
 ## [1.2.1] - 2026-11-13
 
 ### Fixed

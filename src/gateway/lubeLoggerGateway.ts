@@ -255,7 +255,7 @@ export class DefaultLubeLoggerGateway implements LubeLoggerGateway {
       soldDate: v.soldDate ?? v.SoldDate,
       isSold: Boolean(v.isSold ?? v.IsSold),
       isElectric: Boolean(v.isElectric ?? v.IsElectric),
-      useEngineHours: Boolean(v.useEngineHours ?? v.UseEngineHours),
+      useEngineHours: Boolean(v.useEngineHours ?? v.UseEngineHours ?? v.useHours ?? v.UseHours),
       odometerOptional: Boolean(v.odometerOptional ?? v.OdometerOptional),
       fuelType: v.fuelType ?? v.FuelType,
       tags: Array.isArray(v.tags ?? v.Tags)
@@ -264,6 +264,7 @@ export class DefaultLubeLoggerGateway implements LubeLoggerGateway {
           ? (v.tags ?? v.Tags).split(' ').filter(Boolean)
           : [],
       extraFields: v.extraFields ?? v.ExtraFields ?? [],
+      identifier: v.vehicleIdentifier ?? v.VehicleIdentifier,
     }));
 
     this.cachedVehicles = normalized;
@@ -287,7 +288,7 @@ export class DefaultLubeLoggerGateway implements LubeLoggerGateway {
         soldDate: v.soldDate ?? v.SoldDate,
         isSold: Boolean(v.isSold ?? v.IsSold),
         isElectric: Boolean(v.isElectric ?? v.IsElectric),
-        useEngineHours: Boolean(v.useEngineHours ?? v.UseEngineHours),
+        useEngineHours: Boolean(v.useEngineHours ?? v.UseEngineHours ?? v.useHours ?? v.UseHours),
         odometerOptional: Boolean(v.odometerOptional ?? v.OdometerOptional),
         fuelType: v.fuelType ?? v.FuelType,
         tags: Array.isArray(v.tags ?? v.Tags) ? v.tags ?? v.Tags : [],
@@ -535,8 +536,33 @@ export class DefaultLubeLoggerGateway implements LubeLoggerGateway {
 
   // --- Mutating Facades ---
 
+  /**
+   * LubeLogger's update endpoints replace the whole record: whatever the payload omits
+   * is erased. Start from the stored record and apply only the fields the caller provided.
+   */
+  private async mergeWithStoredRecord(
+    type: SupportedRecordType,
+    recordId: number | string,
+    payload: Record<string, unknown>,
+    input: object,
+  ): Promise<Record<string, unknown>> {
+    const records = await this.request<Array<Record<string, unknown>>>(
+      `${this.getEndpointForRecordType(type)}/all?id=${encodeURIComponent(recordId)}`,
+    );
+    const stored = Array.isArray(records)
+      ? records.find((r) => String(r.id) === String(recordId))
+      : undefined;
+    if (!stored) {
+      throw new Error(`${type} record #${recordId} not found.`);
+    }
+    const provided = input as Record<string, unknown>;
+    const changes = Object.entries(payload).filter(([key]) => provided[key] !== undefined);
+    return { ...stored, ...Object.fromEntries(changes) };
+  }
+
   async manageVehicles(input: ManageVehiclesInput): Promise<ResourceFacadeResult> {
-    const vehicles = await this.listVehicles();
+    // An update writes the stored values back, so it must not start from a stale cache.
+    const vehicles = await this.listVehicles({ forceSync: input.action === 'update' });
 
     if (input.action === 'create') {
       if (!input.make || !input.model) {
@@ -602,6 +628,9 @@ export class DefaultLubeLoggerGateway implements LubeLoggerGateway {
           ? input.tags.join(' ')
           : input.tags ?? (existing.tags ? existing.tags.join(' ') : ''),
         extraFields: input.extraFields ?? existing.extraFields ?? [],
+        identifier: existing.identifier,
+        useEngineHours: String(existing.useEngineHours ?? false),
+        odometerOptional: String(existing.odometerOptional ?? false),
       };
 
       const res = await this.request<OperationResponse>('/api/vehicles/update', {
@@ -753,7 +782,25 @@ export class DefaultLubeLoggerGateway implements LubeLoggerGateway {
       if (!recordId) {
         throw new Error('Record id is required for update action.');
       }
-      payload.id = String(recordId);
+      payload = await this.mergeWithStoredRecord(input.recordType, recordId, payload, {
+        ...input,
+        noteText: input.noteText ?? input.notes,
+      });
+
+      if (input.recordType === 'gas') {
+        const current = await this.listVehicles({ forceSync: true });
+        const owner = current.find((v) => v.id === Number(payload.vehicleId));
+        if (!owner?.isElectric) {
+          // Always read back as 0 here; when omitted, LubeLogger applies its own defaults.
+          if (input.startingSoc === undefined) delete payload.startingSoc;
+          if (input.endingSoc === undefined) delete payload.endingSoc;
+        } else if (input.fuelConsumed === undefined) {
+          // Read back as a computed consumption, not the stored one.
+          throw new Error(
+            'fuelConsumed is required to update a charging record: LubeLogger does not expose the stored value for electric vehicles.',
+          );
+        }
+      }
 
       const res = await this.request<OperationResponse>(`${endpoint}/update`, {
         method: 'PUT',
@@ -838,17 +885,28 @@ export class DefaultLubeLoggerGateway implements LubeLoggerGateway {
       if (!reminderId) {
         throw new Error('Reminder id is required for update action.');
       }
-      payload.id = String(reminderId);
+      const merged = await this.mergeWithStoredRecord('reminder', reminderId, payload, input);
+      // `metric` is the one currently closest to due; `userMetric` is the configured one.
+      if (input.metric === undefined) {
+        merged.metric = merged.userMetric ?? merged.metric;
+      }
+      // A due value the configured metric does not use is only a placeholder.
+      if (merged.userMetric === 'Odometer' && merged.metric !== 'Odometer' && !input.dueDate) {
+        throw new Error(`dueDate is required to change the reminder metric to ${merged.metric}.`);
+      }
+      if (merged.userMetric === 'Date' && merged.metric !== 'Date' && input.dueOdometer === undefined) {
+        throw new Error(`dueOdometer is required to change the reminder metric to ${merged.metric}.`);
+      }
 
       const res = await this.request<OperationResponse>('/api/vehicle/reminders/update', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(merged),
       });
       return {
         success: true,
         message: res.message || 'Reminder updated successfully',
-        data: payload,
+        data: merged,
         resolved: resolvedVehicleName ? { vehicle: resolvedVehicleName } : undefined,
       };
     }
@@ -918,17 +976,17 @@ export class DefaultLubeLoggerGateway implements LubeLoggerGateway {
       if (!planId) {
         throw new Error('Plan id is required for update action.');
       }
-      payload.id = String(planId);
+      const merged = await this.mergeWithStoredRecord('plan', planId, payload, input);
 
       const res = await this.request<OperationResponse>('/api/vehicle/planrecords/update', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(merged),
       });
       return {
         success: true,
         message: res.message || 'Plan record updated successfully',
-        data: payload,
+        data: merged,
         resolved: resolvedVehicleName ? { vehicle: resolvedVehicleName } : undefined,
       };
     }
@@ -1003,17 +1061,17 @@ export class DefaultLubeLoggerGateway implements LubeLoggerGateway {
       if (!supplyId) {
         throw new Error('Supply id is required for update action.');
       }
-      payload.id = String(supplyId);
+      const merged = await this.mergeWithStoredRecord('supply', supplyId, payload, input);
 
       const res = await this.request<OperationResponse>('/api/vehicle/supplyrecords/update', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(merged),
       });
       return {
         success: true,
         message: res.message || 'Supply record updated successfully',
-        data: payload,
+        data: merged,
         resolved: resolvedVehicleName ? { vehicle: resolvedVehicleName } : undefined,
       };
     }
